@@ -1,0 +1,7 @@
+.env
+*.log
+data/enriched_*.csv
+data/sent_log.csv
+data/targets.csv
+__pycache__/
+*.pyc

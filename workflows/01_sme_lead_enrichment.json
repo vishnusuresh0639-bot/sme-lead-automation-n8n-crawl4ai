@@ -1,0 +1,451 @@
+{
+  "name": "01 - SME Lead Enrichment & Impressum Parser",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                0
+              ],
+              "triggerAtHour": 22,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "zf01-0001-4000-8000-000000000001",
+      "name": "Weekly Sunday 22:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "zf01-0002-4000-8000-000000000002",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "fileSelector": "/data/targets.csv",
+        "options": {
+          "dataPropertyName": "data"
+        }
+      },
+      "id": "zf01-0003-4000-8000-000000000003",
+      "name": "Read targets.csv",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "csv",
+        "binaryPropertyName": "data",
+        "options": {
+          "headerRow": true
+        }
+      },
+      "id": "zf01-0004-4000-8000-000000000004",
+      "name": "Extract from CSV",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        460,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "zf01-0005-4000-8000-000000000005",
+      "name": "Loop Over Items",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        680,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://crawl4ai:11235/crawl",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ urls: [($json.website_url || '').replace(/\\/+$/, '')], browser_config: { type: 'BrowserConfig', params: { headless: true } }, crawler_config: { type: 'CrawlerRunConfig', params: { cache_mode: 'bypass' } } }) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "zf01-0006-4000-8000-000000000006",
+      "name": "Crawl Homepage",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        920,
+        380
+      ],
+      "continueOnFail": true,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_HTTPHEADERAUTH_CREDENTIAL_ID",
+          "name": "httpHeaderAuth (configure in n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const target = $('Loop Over Items').first().json;\nconst homeRes = $input.first().json || {};\nconst baseUrl = (target.website_url || '').trim().replace(/\\/+$/, '');\nconst r0 = homeRes?.results?.[0] || {};\nconst legalRe = /(impressum|imprint|kontakt|contact|rechtliches|anbieterkennzeichnung)/i;\n\nlet baseOrigin = baseUrl;\nlet baseHost = '';\ntry {\n  const u = new URL(baseUrl);\n  baseOrigin = `${u.protocol}//${u.host}`;\n  baseHost = u.host.toLowerCase().replace(/^www\\./, '');\n} catch {}\n\nconst candidates = [];\nconst seen = new Set();\n\nfunction consider(href, text = '') {\n  if (!href || /^(#|mailto:|tel:|javascript:)/i.test(href)) return;\n  try {\n    const full = new URL(href.trim(), baseOrigin + '/');\n    if (!['http:', 'https:'].includes(full.protocol)) return;\n    const host = full.host.toLowerCase().replace(/^www\\./, '');\n    if (baseHost && host !== baseHost && !host.endsWith('.' + baseHost)) return;\n    const clean = `${full.protocol}//${full.host}${full.pathname}`.replace(/\\/+$/, '');\n    if (!clean || clean === baseOrigin || seen.has(clean)) return;\n    const hay = `${full.pathname} ${text}`;\n    if (!legalRe.test(hay)) return;\n    seen.add(clean);\n    const prio = /impressum|imprint/i.test(hay) ? 0 : (/rechtliches|anbieter/i.test(hay) ? 1 : 2);\n    candidates.push({ prio, url: clean });\n  } catch {}\n}\n\nfor (const item of (r0?.links?.internal || [])) {\n  if (typeof item === 'string') consider(item, '');\n  else if (item && typeof item === 'object') consider(item.href || '', item.text || '');\n}\n\nconst rawHtml = r0.html || '';\nconst aRe = /<a[^>]+href=[\"']([^\"']+)[\"'][^>]*>([\\s\\S]*?)<\\/a>/gi;\nlet m;\nwhile ((m = aRe.exec(rawHtml)) !== null) {\n  consider(m[1], (m[2] || '').replace(/<[^>]+>/g, ' '));\n}\n\ncandidates.sort((a, b) => a.prio - b.prio || a.url.length - b.url.length);\nconst impressumUrl = candidates[0]?.url || (baseOrigin ? `${baseOrigin}/impressum` : '');\nconst fallbackUrl = candidates[1]?.url || (baseOrigin ? `${baseOrigin}/kontakt` : '');\n\nreturn [{\n  json: {\n    ...target,\n    impressum_url: impressumUrl,\n    fallback_url: fallbackUrl\n  }\n}];"
+      },
+      "id": "zf01-0007-4000-8000-000000000007",
+      "name": "Discover Impressum URL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://crawl4ai:11235/crawl",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ urls: [$json.impressum_url], browser_config: { type: 'BrowserConfig', params: { headless: true } }, crawler_config: { type: 'CrawlerRunConfig', params: { cache_mode: 'bypass' } } }) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "zf01-0008-4000-8000-000000000008",
+      "name": "Crawl Impressum",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1360,
+        380
+      ],
+      "continueOnFail": true,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_HTTPHEADERAUTH_CREDENTIAL_ID",
+          "name": "httpHeaderAuth (configure in n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const target = $('Loop Over Items').first().json;\nconst homeRes = $('Crawl Homepage').first().json || {};\nconst impRes = $input.first().json || {};\n\nfunction getR0(res) { return res?.results?.[0] || {}; }\nfunction getMd(res) {\n  const r0 = getR0(res);\n  if (typeof r0.markdown === 'string') return r0.markdown;\n  return r0.markdown?.raw_markdown || r0.markdown?.fit_markdown || '';\n}\nfunction getHtml(res) { return getR0(res).html || ''; }\n\nfunction deobfuscate(s) {\n  return (s || '')\n    .replace(/&#64;|&#x40;|&commat;|%40/gi, '@')\n    .replace(/&#46;|&#x2e;/gi, '.')\n    .replace(/\\s*(?:\\[\\s*at\\s*\\]|\\(\\s*at\\s*\\)|\\{\\s*at\\s*\\}|\\[\\s*ät\\s*\\]|\\(\\s*ät\\s*\\)|<at>)\\s*/gi, '@')\n    .replace(/\\s*(?:\\[\\s*dot\\s*\\]|\\(\\s*dot\\s*\\)|\\[\\s*punkt\\s*\\]|\\(\\s*punkt\\s*\\))\\s*/gi, '.');\n}\n\nconst homeMd = getMd(homeRes);\nconst homeHtml = getHtml(homeRes);\nconst impMd = getMd(impRes);\nconst impHtml = getHtml(impRes);\n\nconst junkRe = /(example\\.com|sentry\\.io|wixpress|cookiebot|wordpress|typo3|jimdo|noreply|no-reply|donotreply|webmaster|hostmaster|postmaster|abuse|\\.(png|jpg|jpeg|svg|webp|gif|css|js)$)/i;\nconst emailRe = /[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,10}/g;\n\nconst foundEmails = [];\nfor (const src of [impHtml, impMd, homeHtml, homeMd]) {\n  const mailtoRe = /mailto:([^\"'\\s<>?]+)/gi;\n  let mm;\n  while ((mm = mailtoRe.exec(src || '')) !== null) {\n    let raw = mm[1] || '';\n    try { raw = decodeURIComponent(raw); } catch {}\n    const dec = deobfuscate(raw.replace(/[.,;:)(\\s]+$/g, ''));\n    for (const e of (dec.match(emailRe) || [])) foundEmails.push(e.toLowerCase());\n  }\n  const plain = deobfuscate((src || '').replace(/<[^>]+>/g, ' '));\n  for (const e of (plain.match(emailRe) || [])) foundEmails.push(e.toLowerCase());\n}\n\nlet rootHost = '';\ntry { rootHost = new URL(target.website_url).host.toLowerCase().replace(/^www\\./, ''); } catch {}\n\nconst uniqueEmails = [...new Set(foundEmails)].filter(e => !junkRe.test(e));\nuniqueEmails.sort((a, b) => {\n  const aOwn = rootHost && (a.endsWith('@' + rootHost) || a.endsWith('.' + rootHost)) ? 0 : 1;\n  const bOwn = rootHost && (b.endsWith('@' + rootHost) || b.endsWith('.' + rootHost)) ? 0 : 1;\n  return aOwn - bOwn;\n});\nconst email = uniqueEmails[0] || '';\n\nconst legalText = (impMd + '\\n\\n' + homeMd).replace(/[*_`#]/g, '').replace(/\\r\\n/g, '\\n');\nlet ownerName = 'Geschäftsführung';\nconst ownerPatterns = [\n  /(?:Geschäftsführer(?:in)?|Geschäftsführende(?:r)?\\s+Gesellschafter(?:in)?|Geschäftsleitung|Inhaber(?:in)?|Vertreten\\s+durch(?:\\s+die\\s+Geschäftsführung)?|Vorstand)\\s*[:\\-–]?\\s*\\n?\\s*(?:Herrn?\\s+|Frau\\s+)?((?:(?:Dr\\.|Prof\\.|Dipl\\.-[A-Za-zÄÖÜäöüß]+\\.?)\\s+)*[A-ZÄÖÜ][a-zäöüß\\-]+(?:\\s+[A-ZÄÖÜ][a-zäöüß\\-]+){1,3})/m,\n  /(?:Geschäftsführer(?:in)?|Inhaber(?:in)?)\\s*[:\\-–]\\s*([^\\n,|;]{4,55})/i\n];\nfor (const re of ownerPatterns) {\n  const m = legalText.match(re);\n  if (m && m[1]) {\n    const cand = m[1].replace(/\\s+/g, ' ').replace(/^[ .,:;\\-–]+|[ .,:;\\-–]+$/g, '');\n    if (cand.length >= 5 && !/(Amtsgericht|Handelsregister|Registergericht|Umsatzsteuer|Datenschutz|Telefon|Telefax|E-Mail|Straße|GmbH|GbR)/i.test(cand)) {\n      ownerName = cand;\n      break;\n    }\n  }\n}\n\nconst phoneMatch = (impMd || homeMd).match(/(?:\\+49|0049|0)[1-9][0-9\\s/\\-\\(\\)]{6,18}[0-9]/);\nconst phone = phoneMatch ? phoneMatch[0].replace(/\\s+/g, ' ').trim() : '';\n\nconst cleanHome = homeMd\n  .replace(/!\\[[^\\]]*\\]\\([^)]*\\)/g, '')\n  .replace(/\\[([^\\]]+)\\]\\([^)]*\\)/g, '$1')\n  .replace(/[ \\t]+/g, ' ')\n  .replace(/\\n{3,}/g, '\\n\\n')\n  .trim()\n  .slice(0, 2500);\n\nreturn [{\n  json: {\n    company_name: target.company_name || '',\n    website_url: target.website_url || '',\n    city: target.city || '',\n    vertical: target.vertical || 'Hausverwaltung',\n    owner_name: ownerName,\n    email,\n    phone,\n    homepage_markdown: cleanHome,\n    impressum_snippet: impMd.trim().slice(0, 1200)\n  }\n}];"
+      },
+      "id": "zf01-0009-4000-8000-000000000009",
+      "name": "Extract & Clean",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1580,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ contents: [{ role: \"user\", parts: [{ text: \"Du bist ein B2B-Automatisierungsberater der SME-Pipeline UG (selbstgehostete, DSGVO-konforme Prozessautomatisierung für deutsche KMU, z. B. automatisierte Rechnungsvorverarbeitung oder Anfragen-/Schadensmeldungs-Routing).\\n\\n\" + \"Unternehmensdaten:\\n- Firma: \" + $json.company_name + \"\\n- Stadt: \" + $json.city + \"\\n- Branche: \" + $json.vertical + \"\\n- Ansprechpartner: \" + $json.owner_name + \"\\n- E-Mail: \" + $json.email + \"\\n\\n\" + \"Homepage-Auszug:\\n\" + $json.homepage_markdown + \"\\n\\nImpressum-Auszug:\\n\" + $json.impressum_snippet + \"\\n\\n\" + \"Antworte AUSSCHLIESSLICH mit validem JSON mit exakt diesen Feldern: {\\\"automation_gap_score\\\": <1-10>, \\\"wedge\\\": \\\"<1 konkreter SME-Pipeline-UG-Hebel, self-hosted & DSGVO-konform>\\\", \\\"subject\\\": \\\"<prägnante deutsche B2B-Betreffzeile>\\\", \\\"body\\\": \\\"<knappe, nicht-werbliche deutsche B2B-E-Mail, max 90 Wörter, Angebot für 5-Minuten-Live-Demo>\\\"}\" }] }], generationConfig: { temperature: 0.3, responseMimeType: \"application/json\" } }) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "zf01-0010-4000-8000-000000000010",
+      "name": "Gemini Flash API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1800,
+        380
+      ],
+      "continueOnFail": true,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_HTTPHEADERAUTH_CREDENTIAL_ID",
+          "name": "httpHeaderAuth (configure in n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $('Extract & Clean').first().json;\nconst gemini = $input.first().json || {};\nlet parsed = {};\ntry {\n  const rawText = gemini?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';\n  parsed = JSON.parse(rawText.replace(/^```json\\s*/i, '').replace(/```$/i, '').trim());\n} catch {\n  parsed = { automation_gap_score: '', wedge: 'Manual review required', subject: '', body: '' };\n}\nreturn [{\n  json: {\n    company_name: lead.company_name || '',\n    website_url: lead.website_url || '',\n    city: lead.city || '',\n    owner_name: lead.owner_name || 'Geschäftsführung',\n    email: lead.email || '',\n    phone: lead.phone || '',\n    automation_gap_score: parsed.automation_gap_score ?? '',\n    wedge: parsed.wedge || '',\n    subject: parsed.subject || '',\n    body: parsed.body || ''\n  }\n}];"
+      },
+      "id": "zf01-0011-4000-8000-000000000011",
+      "name": "Format Enriched Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2020,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "csv",
+        "binaryPropertyName": "data",
+        "options": {
+          "headerRow": true
+        }
+      },
+      "id": "zf01-0012-4000-8000-000000000012",
+      "name": "Convert to CSV",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        920,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": "/data/enriched_leads_clean.csv",
+        "dataPropertyName": "data",
+        "options": {}
+      },
+      "id": "zf01-0013-4000-8000-000000000013",
+      "name": "Write enriched_leads_clean.csv",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        1140,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = $('Loop Over Items').all().map(i => i.json);\nconst total = rows.length;\nconst withEmail = rows.filter(r => (r.email || '').includes('@')).length;\nconst highScore = rows.filter(r => (r.email || '').includes('@') && Number(r.automation_gap_score) >= 7).length;\nreturn [{\n  json: {\n    text: `SME-Pipeline Weekly Enrichment abgeschlossen: ${total} Leads verarbeitet, ${withEmail} mit E-Mail-Adresse, ${highScore} High-Priority Leads (Score >= 7) in /data/enriched_leads_clean.csv gespeichert.`\n  }\n}];"
+      },
+      "id": "zf01-0014-4000-8000-000000000014",
+      "name": "Build Slack Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1360,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: $json.text }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "zf01-0015-4000-8000-000000000015",
+      "name": "Post Summary to Slack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1580,
+        120
+      ]
+    }
+  ],
+  "connections": {
+    "Weekly Sunday 22:00": {
+      "main": [
+        [
+          {
+            "node": "Read targets.csv",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Read targets.csv",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read targets.csv": {
+      "main": [
+        [
+          {
+            "node": "Extract from CSV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract from CSV": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Items": {
+      "main": [
+        [
+          {
+            "node": "Convert to CSV",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Crawl Homepage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Crawl Homepage": {
+      "main": [
+        [
+          {
+            "node": "Discover Impressum URL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Discover Impressum URL": {
+      "main": [
+        [
+          {
+            "node": "Crawl Impressum",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Crawl Impressum": {
+      "main": [
+        [
+          {
+            "node": "Extract & Clean",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract & Clean": {
+      "main": [
+        [
+          {
+            "node": "Gemini Flash API",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini Flash API": {
+      "main": [
+        [
+          {
+            "node": "Format Enriched Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Enriched Row": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert to CSV": {
+      "main": [
+        [
+          {
+            "node": "Write enriched_leads_clean.csv",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write enriched_leads_clean.csv": {
+      "main": [
+        [
+          {
+            "node": "Build Slack Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Slack Summary": {
+      "main": [
+        [
+          {
+            "node": "Post Summary to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Berlin",
+    "errorWorkflow": "ZF04ErrorAlert01"
+  }
+}

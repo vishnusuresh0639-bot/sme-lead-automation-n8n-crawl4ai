@@ -1,0 +1,54 @@
+{
+  "name": "02 - Workflow Error Alert (Slack)",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "zf04-0001-4000-8000-000000000001",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: ':rotating_light: *n8n Workflow Error*\\n*Workflow:* ' + ($json.workflow?.name || 'Unknown') + '\\n*Node:* ' + ($json.execution?.lastNodeExecuted || 'Unknown') + '\\n*Error:* ' + ($json.execution?.error?.message || 'Unknown error') + '\\n*Execution:* ' + ($json.execution?.url || $json.execution?.id || 'N/A') }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "zf04-0002-4000-8000-000000000002",
+      "name": "Post Error to Slack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        280,
+        240
+      ]
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Post Error to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Berlin"
+  }
+}
